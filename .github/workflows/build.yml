@@ -146,11 +146,13 @@ jobs:
           Start-Process $tray
           foreach ($i in 1..30) { Start-Sleep 1; if (Test-Path $ready) { break } }
           if (-not (Test-Path $ready)) { throw "tray did not start" }
+          Write-Host "FIRST: $(Get-Content $ready)"
           $first = (Get-Content $ready).Split(' ')[0]
           Remove-Item $ready
           Move-Item $tray "$tray.old"; Copy-Item "$tray.old" $tray; (Get-Item $tray).LastWriteTime = Get-Date
           foreach ($i in 1..60) { Start-Sleep 1; if (Test-Path $ready) { break } }
           if (-not (Test-Path $ready)) { throw "tray did not restart after its exe was updated" }
+          Write-Host "SECOND: $(Get-Content $ready)"
           $second = (Get-Content $ready).Split(' ')[0]
           if ($second -eq $first) { throw "tray restart reused the old process" }
           Start-Sleep 5
