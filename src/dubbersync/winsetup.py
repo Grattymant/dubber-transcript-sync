@@ -317,6 +317,17 @@ def set_tray(enabled: bool, data_dir: Path):
         stop_tray_processes()
 
 
+def tray_autostart_set():
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, RUN_KEY, 0,
+                            winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as k:
+            winreg.QueryValueEx(k, RUN_VALUE)
+            return True
+    except OSError:
+        return False
+
+
 def stop_tray_processes():
     _powershell(f"Get-CimInstance Win32_Process -Filter \"Name='{TRAY_EXE}'\" | "
                 "Invoke-CimMethod -MethodName Terminate | Out-Null", check=False)

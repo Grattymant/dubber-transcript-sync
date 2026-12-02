@@ -111,6 +111,13 @@ jobs:
           if (Test-Path $log) { Get-Content $log }
           if (-not $ok) { throw "scheduled run did not finish" }
           if (-not ((Get-Content $log -Raw) -match 'settings from config')) { throw "SYSTEM did not read the encrypted settings" }
+          # A PC that predates the tray: remove its tray setup, let the nightly run restore it.
+          Remove-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run' -Name DubberTranscriptSync
+          Remove-Item 'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Dubber Transcript Sync.lnk'
+          & $prog run | Out-Null
+          if (-not (Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run').DubberTranscriptSync) { throw "nightly run did not restore tray start-up" }
+          if (-not ((Get-Content $log -Raw) -match 'Tray icon set up')) { throw "tray set-up not logged" }
+          Write-Host "Nightly run restores tray set-up on older installs"
 
           # Tray's Sync now, as a standard (non-admin) Windows user.
           $pw = ConvertTo-SecureString ("Ci!" + [guid]::NewGuid().ToString('N').Substring(0,16)) -AsPlainText -Force
@@ -124,7 +131,7 @@ jobs:
           $ok = $false
           foreach ($i in 1..40) {
             Start-Sleep 3
-            if (([regex]::Matches((Get-Content $log -Raw), 'dashboard: wrote')).Count -ge 2) { $ok = $true; break }
+            if (([regex]::Matches((Get-Content $log -Raw), 'dashboard: wrote')).Count -ge 3) { $ok = $true; break }
           }
           if (-not $ok) { throw "sync started by the standard user did not run" }
           Write-Host "Standard user: task status readable, Sync now works"

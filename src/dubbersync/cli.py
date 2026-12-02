@@ -95,7 +95,7 @@ def cmd_run(args):
     try:
         stamp(f"{APP_NAME} {__version__} starting (settings from {s.source})")
         _refresh_programs_entry()
-        _refresh_tray()
+        _refresh_tray(s)
         configure_modules(s)
         from . import sync, dashboard
         rc = 0
@@ -128,13 +128,19 @@ def _refresh_programs_entry():
         pass
 
 
-def _refresh_tray():
+def _refresh_tray(s):
+    """Keep the tray program current after a self-update, and finish tray setup
+    on PCs that were installed before the tray existed."""
     try:
         from . import winsetup
         exe = Path(sys.executable)
         if getattr(sys, "frozen", False) and exe.resolve() == winsetup.installed_exe().resolve():
             winsetup.cleanup_old_files()
-            winsetup.ensure_tray_current(stamp)
+            changed = winsetup.ensure_tray_current(stamp)
+            if getattr(s, "tray", True) and (changed or not winsetup.tray_autostart_set()):
+                winsetup.allow_users_to_start_task()
+                winsetup.set_tray(True, Path(s.data_dir))
+                stamp("Tray icon set up for signed-in users (shows from their next sign-in)")
     except Exception as e:
         stamp(f"WARNING: tray program not refreshed: {e}")
 
