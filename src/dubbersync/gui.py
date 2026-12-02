@@ -120,6 +120,9 @@ class Setup(tk.Tk):
         self.auto_update = tk.BooleanVar(value=getattr(s, "auto_update", True))
         ttk.Checkbutton(inst, text="Update automatically (checks GitHub for a newer signed version after each nightly run)",
                         variable=self.auto_update).grid(row=6, column=0, columnspan=3, sticky="w", **pad)
+        self.tray = tk.BooleanVar(value=getattr(s, "tray", True))
+        ttk.Checkbutton(inst, text="Show a tray icon for signed-in users (Sync now, Open report, last sync)",
+                        variable=self.tray).grid(row=7, column=0, columnspan=3, sticky="w", **pad)
         self.start_now = tk.BooleanVar(value=not self.installed)
         ttk.Checkbutton(inst, text="Start the first sync straight away (runs in the background and can take hours)",
                         variable=self.start_now).grid(row=5, column=0, columnspan=3, sticky="w", **pad)
@@ -134,6 +137,7 @@ class Setup(tk.Tk):
         if self.installed:
             ttk.Button(bb, text="Uninstall…", command=self._uninstall).pack(side="left", padx=4)
             ttk.Button(bb, text="Open data folder", command=self._open_data).pack(side="left", padx=4)
+            ttk.Button(bb, text="Open report", command=self._open_report).pack(side="left", padx=4)
         self.go_btn = ttk.Button(bb, text="Save" if self.installed else "Install", command=self._install)
         self.go_btn.pack(side="left", padx=4)
         ttk.Button(bb, text="Close", command=self.destroy).pack(side="left", padx=4)
@@ -154,6 +158,14 @@ class Setup(tk.Tk):
             os.startfile(self.v["data_dir"].get())
         except Exception as e:
             messagebox.showerror(APP_NAME, str(e))
+
+    def _open_report(self):
+        import os
+        page = Path(self.v["data_dir"].get()) / "call_dashboard.html"
+        if not page.exists():
+            messagebox.showinfo(APP_NAME, "The report page is created after the first sync finishes.")
+            return
+        os.startfile(str(page))
 
     def _say(self, text):
         def do():
@@ -177,6 +189,7 @@ class Setup(tk.Tk):
             pass
         s.restrict_data = self.restrict.get()
         s.auto_update = self.auto_update.get()
+        s.tray = self.tray.get()
         return s
 
     def _validate(self, s):
@@ -228,7 +241,7 @@ class Setup(tk.Tk):
                 self.after(0, lambda: (self._busy(False), messagebox.showerror(APP_NAME, msg)))
                 return
             try:
-                exe = winsetup.install(s, start_now=start_now, log=self._say)
+                exe = winsetup.install(s, start_now=start_now, start_tray=True, log=self._say)
             except Exception as e:
                 self._say(f"FAILED: {e}")
                 self.after(0, lambda: (self._busy(False), messagebox.showerror(APP_NAME, f"Install failed:\n{e}")))

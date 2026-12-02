@@ -95,6 +95,7 @@ def cmd_run(args):
     try:
         stamp(f"{APP_NAME} {__version__} starting (settings from {s.source})")
         _refresh_programs_entry()
+        _refresh_tray()
         configure_modules(s)
         from . import sync, dashboard
         rc = 0
@@ -125,6 +126,17 @@ def _refresh_programs_entry():
             winsetup.register_uninstall_entry(exe)
     except Exception:
         pass
+
+
+def _refresh_tray():
+    try:
+        from . import winsetup
+        exe = Path(sys.executable)
+        if getattr(sys, "frozen", False) and exe.resolve() == winsetup.installed_exe().resolve():
+            winsetup.cleanup_old_files()
+            winsetup.ensure_tray_current(stamp)
+    except Exception as e:
+        stamp(f"WARNING: tray program not refreshed: {e}")
 
 
 def cmd_update(args):

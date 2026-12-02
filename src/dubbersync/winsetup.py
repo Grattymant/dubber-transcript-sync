@@ -12,11 +12,14 @@ from xml.sax.saxutils import escape
 
 import requests
 
-from . import APP_NAME, EXE_NAME, TASK_NAME, __version__, config
+from . import APP_NAME, EXE_NAME, TASK_NAME, TRAY_EXE, __version__, config
 
 SID_SYSTEM = "*S-1-5-18"
 SID_ADMINS = "*S-1-5-32-544"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\DubberTranscriptSync"
+APP_KEY = r"Software\DubberTranscriptSync"
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_VALUE = "DubberTranscriptSync"
 CREATE_NO_WINDOW = 0x08000000
 
 
@@ -217,8 +220,130 @@ def remove_uninstall_entry():
         pass
 
 
+# --- files that may be in use -------------------------------------------------
+def replace_file(src: Path, target: Path):
+    """Put src at target even if target is running: Windows lets a running exe
+    be renamed, so the old one moves to .old (cleaned up later)."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    new = target.with_name(target.name + ".new")
+    shutil.copy2(src, new)
+    if target.exists():
+        old = target.with_name(target.name + ".old")
+        try:
+            old.unlink(missing_ok=True)
+        except OSError:
+            pass
+        if old.exists():
+            old = target.with_name(f"{target.name}.{os.getpid()}.old")
+        os.replace(target, old)
+    os.replace(new, target)
+
+
+def same_file(a: Path, b: Path):
+    try:
+        return a.stat().st_size == b.stat().st_size and a.read_bytes() == b.read_bytes()
+    except OSError:
+        return False
+
+
+def cleanup_old_files():
+    for p in install_dir().glob("*.old"):
+        try:
+            p.unlink()
+        except OSError:
+            pass
+
+
+def tray_exe():
+    return install_dir() / TRAY_EXE
+
+
+def ensure_tray_current(log=print):
+    """After a self-update the bundled tray may be newer than the installed one.
+    Running trays notice the file change and restart on the new version."""
+    src = resource(TRAY_EXE)
+    if not src.exists() or not installed_exe().exists():
+        return False
+    if tray_exe().exists() and same_file(src, tray_exe()):
+        return False
+    replace_file(src, tray_exe())
+    log(f"Updated {TRAY_EXE}")
+    return True
+
+
+def _powershell(script, check=True):
+    return _run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                 "-Command", script], check=check)
+
+
+def allow_users_to_start_task():
+    """Let signed-in users start (and read the status of) the sync task, so the
+    tray's Sync now works without admin rights. They can't change or delete it."""
+    _powershell(
+        "$s=New-Object -ComObject Schedule.Service;$s.Connect();"
+        f"$t=$s.GetFolder('\\').GetTask('{TASK_NAME}');"
+        "$sd=$t.GetSecurityDescriptor(4);"
+        "if($sd -notmatch ';;;AU\\)'){$t.SetSecurityDescriptor($sd+'(A;;GRGX;;;AU)',0)}")
+
+
+def start_menu_shortcut():
+    base = os.environ.get("ProgramData") or r"C:\ProgramData"
+    return Path(base) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / f"{APP_NAME}.lnk"
+
+
+def set_tray(enabled: bool, data_dir: Path):
+    import winreg
+    with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, APP_KEY, 0,
+                            winreg.KEY_WRITE | winreg.KEY_WOW64_64KEY) as k:
+        winreg.SetValueEx(k, "DataDir", 0, winreg.REG_SZ, str(data_dir))
+        winreg.SetValueEx(k, "Version", 0, winreg.REG_SZ, __version__)
+    with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, RUN_KEY, 0,
+                            winreg.KEY_WRITE | winreg.KEY_WOW64_64KEY) as k:
+        if enabled:
+            winreg.SetValueEx(k, RUN_VALUE, 0, winreg.REG_SZ, f'"{tray_exe()}"')
+        else:
+            try:
+                winreg.DeleteValue(k, RUN_VALUE)
+            except FileNotFoundError:
+                pass
+    lnk = start_menu_shortcut()
+    if enabled:
+        ps_lnk = str(lnk).replace("'", "''")
+        ps_exe = str(tray_exe()).replace("'", "''")
+        _powershell(f"$w=New-Object -ComObject WScript.Shell;$l=$w.CreateShortcut('{ps_lnk}');"
+                    f"$l.TargetPath='{ps_exe}';$l.Description='Sync now and open the call report';$l.Save()")
+    else:
+        lnk.unlink(missing_ok=True)
+        stop_tray_processes()
+
+
+def stop_tray_processes():
+    _powershell(f"Get-CimInstance Win32_Process -Filter \"Name='{TRAY_EXE}'\" | "
+                "Invoke-CimMethod -MethodName Terminate | Out-Null", check=False)
+
+
+def start_tray_for_current_user():
+    """Start the tray in the signed-in user's normal (not elevated) session."""
+    if tray_exe().exists():
+        subprocess.Popen(["explorer.exe", str(tray_exe())], creationflags=CREATE_NO_WINDOW)
+
+
+def remove_app_keys():
+    import winreg
+    for hive_key, value in ((RUN_KEY, RUN_VALUE), (APP_KEY, None)):
+        try:
+            if value:
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, hive_key, 0,
+                                    winreg.KEY_WRITE | winreg.KEY_WOW64_64KEY) as k:
+                    winreg.DeleteValue(k, value)
+            else:
+                winreg.DeleteKeyEx(winreg.HKEY_LOCAL_MACHINE, hive_key, winreg.KEY_WOW64_64KEY, 0)
+        except FileNotFoundError:
+            pass
+
+
 # --- install / uninstall ------------------------------------------------------
-def install(s, *, copy_exe=True, start_now=False, log=print):
+def install(s, *, copy_exe=True, start_now=False, start_tray=False, log=print):
     """Apply settings. Safe to run again to change settings."""
     if not is_windows():
         raise RuntimeError("Install only runs on Windows.")
@@ -246,16 +371,22 @@ def install(s, *, copy_exe=True, start_now=False, log=print):
         target = installed_exe()
         if exe.resolve() != target.resolve():
             log(f"Copying program to {target}")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            tmp = target.with_suffix(".new")
-            shutil.copy2(exe, tmp)
-            os.replace(tmp, target)
+            replace_file(exe, target)
         exe = target
+        if resource(TRAY_EXE).exists():
+            ensure_tray_current(log)
+        cleanup_old_files()
 
     log(f"Creating scheduled task '{TASK_NAME}' (daily at {s.run_time}, runs as SYSTEM)")
     register_task(exe, data_dir, s.run_time)
     if getattr(sys, "frozen", False):
         register_uninstall_entry(exe)
+    allow_users_to_start_task()
+    have_tray = tray_exe().exists()
+    log(("Tray icon on for signed-in users" if s.tray and have_tray else "Tray icon off"))
+    set_tray(bool(s.tray and have_tray), data_dir)
+    if start_tray and s.tray and have_tray:
+        start_tray_for_current_user()
 
     if start_now:
         log("Starting the first sync in the background")
@@ -275,6 +406,10 @@ def uninstall(log=print):
     if is_windows():
         log(f"Removing scheduled task '{TASK_NAME}'")
         _run(["schtasks", "/Delete", "/TN", TASK_NAME, "/F"], check=False)
+        log("Removing tray icon and shortcuts")
+        stop_tray_processes()
+        remove_app_keys()
+        start_menu_shortcut().unlink(missing_ok=True)
     log("Removing encrypted settings")
     config.delete()
     if is_windows():
@@ -285,7 +420,7 @@ def uninstall(log=print):
             if Path(sys.executable).resolve() == target.resolve():
                 # A running program can't delete itself: hand it to cmd.
                 subprocess.Popen(
-                    f'cmd /c ping 127.0.0.1 -n 4 > nul & del /f /q "{target}" & rmdir "{target.parent}"',
+                    f'cmd /c ping 127.0.0.1 -n 4 > nul & rmdir /s /q "{target.parent}"',
                     creationflags=CREATE_NO_WINDOW | 0x00000008)  # DETACHED_PROCESS
             else:
                 shutil.rmtree(target.parent, ignore_errors=True)

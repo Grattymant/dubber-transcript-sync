@@ -1,2 +1,4 @@
 requests>=2.31
 cryptography>=42
+pystray>=0.19
+Pillow>=10

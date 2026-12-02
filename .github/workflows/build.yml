@@ -40,19 +40,29 @@ jobs:
             Set-Content src\dubbersync\__init__.py
           Select-String -Path src\dubbersync\__init__.py -Pattern __version__
 
-      - name: Build exe
+      - name: Build exes
         run: |
-          pyinstaller --noconfirm --onefile --console --name DubberTranscriptSync `
-            --paths src --add-data "packaging\tag_rules_example.json;." `
-            --hidden-import tkinter packaging\entry.py
+          python packaging\make_icon.py; if ($LASTEXITCODE) { exit 1 }
+          # Tray: windowless build, bundled inside the main exe.
+          pyinstaller --noconfirm --onefile --noconsole --name DubberTray `
+            --distpath build\tray --workpath build\tray-work --icon packaging\app.ico `
+            --paths src --hidden-import pystray._win32 packaging\tray_entry.py
           if ($LASTEXITCODE) { exit 1 }
-          Get-Item $env:EXE | Format-List Name, Length
+          pyinstaller --noconfirm --onefile --console --name DubberTranscriptSync `
+            --icon packaging\app.ico --paths src `
+            --add-data "packaging\tag_rules_example.json;." --add-data "build\tray\DubberTray.exe;." `
+            --hidden-import tkinter --exclude-module pystray --exclude-module PIL packaging\entry.py
+          if ($LASTEXITCODE) { exit 1 }
+          Get-Item build\tray\DubberTray.exe, $env:EXE | Format-Table Name, Length
 
       - name: Self-test and setup window
         run: |
           & $env:EXE --version; if ($LASTEXITCODE) { exit 1 }
           & $env:EXE selftest;  if ($LASTEXITCODE) { exit 1 }
           & $env:EXE guismoke;  if ($LASTEXITCODE) { exit 1 }
+          $t = Start-Process build\tray\DubberTray.exe -ArgumentList '--selftest' -Wait -PassThru
+          if ($t.ExitCode -ne 0) { throw "tray self-test failed ($($t.ExitCode))" }
+          Write-Host "tray self-test OK"
 
       - name: Silent install, scheduled run as SYSTEM, uninstall
         run: |
@@ -77,6 +87,18 @@ jobs:
           if (-not (Test-Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\DubberTranscriptSync')) { throw "no Programs entry" }
           (Get-Acl $data).Access | Format-Table IdentityReference, FileSystemRights -AutoSize
 
+          # Tray: installed, starts at sign-in, Start menu shortcut, users may start the task.
+          $tray = 'C:\Program Files\DubberTranscriptSync\DubberTray.exe'
+          if (-not (Test-Path $tray)) { throw "tray exe not installed" }
+          $run = (Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run').DubberTranscriptSync
+          if ($run -ne "`"$tray`"") { throw "tray not set to start at sign-in: $run" }
+          if ((Get-ItemProperty 'HKLM:\Software\DubberTranscriptSync').DataDir -ne $data) { throw "DataDir not recorded" }
+          if (-not (Test-Path 'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Dubber Transcript Sync.lnk')) { throw "no Start menu shortcut" }
+          $svc = New-Object -ComObject Schedule.Service; $svc.Connect()
+          $sd = $svc.GetFolder('\').GetTask('Dubber Transcript Sync').GetSecurityDescriptor(4)
+          Write-Host "task permissions: $sd"
+          if ($sd -notmatch ';;;AU\)') { throw "signed-in users can't start the task" }
+
           # Run the real task: as SYSTEM it must decrypt the settings and write the log.
           # The fake credentials are expected to be rejected by Dubber; the point is the plumbing.
           schtasks /Run /TN "Dubber Transcript Sync"
@@ -89,6 +111,24 @@ jobs:
           if (Test-Path $log) { Get-Content $log }
           if (-not $ok) { throw "scheduled run did not finish" }
           if (-not ((Get-Content $log -Raw) -match 'settings from config')) { throw "SYSTEM did not read the encrypted settings" }
+
+          # Tray's Sync now, as a standard (non-admin) Windows user.
+          $pw = ConvertTo-SecureString ("Ci!" + [guid]::NewGuid().ToString('N').Substring(0,16)) -AsPlainText -Force
+          New-LocalUser -Name dtsuser -Password $pw -AccountNeverExpires | Out-Null
+          $cred = New-Object System.Management.Automation.PSCredential('dtsuser', $pw)
+          $wd = $env:SystemRoot
+          $q = Start-Process $tray -ArgumentList '--selftest-task' -Credential $cred -WorkingDirectory $wd -Wait -PassThru
+          if ($q.ExitCode -ne 0) { throw "standard user can't read the task status ($($q.ExitCode))" }
+          $r = Start-Process schtasks -ArgumentList '/Run','/TN','"Dubber Transcript Sync"' -Credential $cred -WorkingDirectory $wd -Wait -PassThru -WindowStyle Hidden
+          if ($r.ExitCode -ne 0) { throw "standard user can't start a sync ($($r.ExitCode))" }
+          $ok = $false
+          foreach ($i in 1..40) {
+            Start-Sleep 3
+            if (([regex]::Matches((Get-Content $log -Raw), 'dashboard: wrote')).Count -ge 2) { $ok = $true; break }
+          }
+          if (-not $ok) { throw "sync started by the standard user did not run" }
+          Write-Host "Standard user: task status readable, Sync now works"
+          Remove-LocalUser dtsuser
 
           & $prog status
 
@@ -110,7 +150,9 @@ jobs:
           Start-Sleep 8
           schtasks /Query /TN "Dubber Transcript Sync" 2>$null
           if ($LASTEXITCODE -eq 0) { throw "task not removed" }
-          if (Test-Path $prog) { throw "program not removed" }
+          if (Test-Path 'C:\Program Files\DubberTranscriptSync') { throw "program folder not removed" }
+          if ((Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run').DubberTranscriptSync) { throw "tray still starts at sign-in" }
+          if (Test-Path 'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Dubber Transcript Sync.lnk') { throw "shortcut not removed" }
           if (Test-Path 'C:\ProgramData\DubberTranscriptSync\config.json') { throw "settings not removed" }
           if (-not (Test-Path $data)) { throw "data folder should be kept" }
           Write-Host "Install / run / uninstall checks passed"

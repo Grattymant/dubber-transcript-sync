@@ -53,6 +53,16 @@ From an administrator Command Prompt, using `C:\Program Files\DubberTranscriptSy
 | `dashboard` | rebuild the report page only |
 | `uninstall` | remove task, settings and program; keeps the data folder |
 
+## Tray icon
+
+With the tray option on (the default), every user who signs in to the PC gets
+a tray icon: **Open report** (double-click), **Sync now**, last and next sync
+time, a notification when a sync finishes, **Settings…** (asks for admin rights)
+and **Open data folder**. Setup grants signed-in users permission to start the
+sync task (not to change it); the tray never sees the credentials. Opening the
+report still needs read access to the data folder (see the viewers setting).
+There's also a Start menu shortcut, "Dubber Transcript Sync", to start the tray.
+
 ## Data folder
 
 | Item | Purpose |

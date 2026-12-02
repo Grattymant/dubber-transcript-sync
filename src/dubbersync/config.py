@@ -54,6 +54,7 @@ class Settings:
     run_time: str = DEFAULT_RUN_TIME
     backfill_days: int = 90
     auto_update: bool = True
+    tray: bool = True
     restrict_data: bool = True
     viewers: str = ""
     source: str = field(default="none", compare=False)
