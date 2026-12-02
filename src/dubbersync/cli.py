@@ -94,6 +94,7 @@ def cmd_run(args):
     f = open_log(Path(s.data_dir))
     try:
         stamp(f"{APP_NAME} {__version__} starting (settings from {s.source})")
+        _refresh_programs_entry()
         configure_modules(s)
         from . import sync, dashboard
         rc = 0
@@ -107,10 +108,44 @@ def cmd_run(args):
             dashboard.build()
         except Exception as e:
             stamp(f"WARNING: report page not refreshed: {e}")
+        from .updater import auto_update
+        auto_update(s, stamp)
         return rc
     finally:
         sys.stdout, sys.stderr = sys.__stdout__, sys.__stderr__
         f.close()
+
+
+def _refresh_programs_entry():
+    """After a self-update, keep the version in Programs & Features current."""
+    try:
+        from . import winsetup
+        exe = Path(sys.executable)
+        if getattr(sys, "frozen", False) and exe.resolve() == winsetup.installed_exe().resolve():
+            winsetup.register_uninstall_entry(exe)
+    except Exception:
+        pass
+
+
+def cmd_update(args):
+    from . import updater, winsetup
+    try:
+        info = updater.check()
+    except Exception as e:
+        print(f"Couldn't check GitHub for updates: {e}")
+        return 2
+    print(f"Installed: {info['current']}   Latest release: {info['latest']}")
+    if not info["newer"]:
+        print("Up to date.")
+        return 0
+    if args.check:
+        print("An update is available. Run `update` (without --check) to install it.")
+        return 0
+    target = winsetup.installed_exe()
+    if not target.exists():
+        print(f"Not installed at {target}; download the new exe and run it instead.")
+        return 1
+    return 0 if updater.apply(info, target) else 1
 
 
 def cmd_repair(args):
@@ -216,13 +251,16 @@ def build_parser():
     u = sub.add_parser("uninstall", help="remove task, settings and program (keeps transcripts)")
     u.add_argument("--yes", action="store_true")
     u.add_argument("--gui-confirm", action="store_true", help=argparse.SUPPRESS)
+    up = sub.add_parser("update", help="check GitHub for a newer version and install it")
+    up.add_argument("--check", action="store_true", help="only report whether an update exists")
     sub.add_parser("setup", help="open the setup window")
     sub.add_parser("selftest", help=argparse.SUPPRESS)
     sub.add_parser("guismoke", help=argparse.SUPPRESS)
+    sub.add_parser("wait", help=argparse.SUPPRESS)
     return p
 
 
-NEEDS_ADMIN = {"repair", "dashboard", "test", "status", "install", "uninstall", "setup"}
+NEEDS_ADMIN = {"repair", "dashboard", "test", "status", "install", "uninstall", "setup", "update"}
 
 
 def main(argv=None):
@@ -241,6 +279,10 @@ def main(argv=None):
     if args.cmd == "selftest":
         from .selftest import main as selftest
         return selftest()
+    if args.cmd == "wait":   # build check: a running copy for the self-update swap test
+        import time
+        time.sleep(15)
+        return 0
     if args.cmd == "guismoke":   # build check: the setup window opens and closes
         from .gui import Setup
         w = Setup()
@@ -264,7 +306,7 @@ def main(argv=None):
 
     handler = {"run": cmd_run, "repair": cmd_repair, "dashboard": cmd_dashboard,
                "test": cmd_test, "status": cmd_status, "install": cmd_install,
-               "uninstall": cmd_uninstall}[args.cmd]
+               "uninstall": cmd_uninstall, "update": cmd_update}[args.cmd]
     return handler(args)
 
 

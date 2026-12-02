@@ -117,6 +117,9 @@ class Setup(tk.Tk):
         ttk.Entry(inst, textvariable=self.v["viewers"], width=42).grid(row=4, column=1, sticky="w", **pad)
         ttk.Label(inst, text="Optional. Windows users or groups, comma-separated, e.g. DOMAIN\\Managers",
                   foreground="#555").grid(row=4, column=2, sticky="w", **pad)
+        self.auto_update = tk.BooleanVar(value=getattr(s, "auto_update", True))
+        ttk.Checkbutton(inst, text="Update automatically (checks GitHub for a newer signed version after each nightly run)",
+                        variable=self.auto_update).grid(row=6, column=0, columnspan=3, sticky="w", **pad)
         self.start_now = tk.BooleanVar(value=not self.installed)
         ttk.Checkbutton(inst, text="Start the first sync straight away (runs in the background and can take hours)",
                         variable=self.start_now).grid(row=5, column=0, columnspan=3, sticky="w", **pad)
@@ -127,6 +130,7 @@ class Setup(tk.Tk):
 
         bb = ttk.Frame(frm)
         bb.grid(row=5, column=0, columnspan=3, sticky="e", pady=(10, 0))
+        ttk.Button(bb, text="Check for updates", command=self._check_updates).pack(side="left", padx=4)
         if self.installed:
             ttk.Button(bb, text="Uninstall…", command=self._uninstall).pack(side="left", padx=4)
             ttk.Button(bb, text="Open data folder", command=self._open_data).pack(side="left", padx=4)
@@ -172,6 +176,7 @@ class Setup(tk.Tk):
         except (TypeError, ValueError):
             pass
         s.restrict_data = self.restrict.get()
+        s.auto_update = self.auto_update.get()
         return s
 
     def _validate(self, s):
@@ -234,6 +239,40 @@ class Setup(tk.Tk):
                        "sync_log.txt in the data folder." if start_now else
                        "Open call_dashboard.html in the data folder after the first run."))
             self.after(0, lambda: (self._busy(False), messagebox.showinfo(APP_NAME, done), self.destroy()))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _check_updates(self):
+        from . import updater
+
+        def work():
+            try:
+                info = updater.check()
+            except Exception as e:
+                self.after(0, lambda: messagebox.showerror(APP_NAME, f"Couldn't check GitHub for updates:\n{e}"))
+                return
+            if not info["newer"]:
+                self.after(0, lambda: messagebox.showinfo(APP_NAME, f"Up to date (version {info['current']})."))
+                return
+            target = winsetup.installed_exe()
+
+            def ask():
+                if not target.exists():
+                    messagebox.showinfo(APP_NAME, f"Version {info['latest']} is available. It isn't installed on "
+                                        "this PC yet: download the new exe from GitHub and run it.")
+                    return
+                if messagebox.askyesno(APP_NAME, f"Version {info['latest']} is available (installed: "
+                                       f"{info['current']}). Download and install it now?"):
+                    def do():
+                        try:
+                            ok = updater.apply(info, target, self._say)
+                        except Exception as e:
+                            ok, msg = False, str(e)
+                        else:
+                            msg = ("Updated. Close this window; the new version is used from now on."
+                                   if ok else "The update wasn't installed — see the log above.")
+                        self.after(0, lambda: (messagebox.showinfo if ok else messagebox.showerror)(APP_NAME, msg))
+                    threading.Thread(target=do, daemon=True).start()
+            self.after(0, ask)
         threading.Thread(target=work, daemon=True).start()
 
     def _uninstall(self):

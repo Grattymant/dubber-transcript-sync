@@ -66,7 +66,24 @@ From an administrator Command Prompt, using `C:\Program Files\DubberTranscriptSy
 By default only SYSTEM and Administrators can open the data folder, because
 transcripts can contain sensitive details. Add viewers in the setup window.
 
+## Releases and auto-update
+
+Every push to `main` builds and tests the exe, signs it, and publishes a
+release. Installed copies check this repository's latest release after each
+nightly run and install a newer one only if its signature matches the public
+key built into the program (`src/dubbersync/updater.py`). Turn it off per PC
+in the setup window; `update --check` / `update` do it by hand.
+
+The build signs with the `UPDATE_SIGNING_KEY` repository secret (an Ed25519
+private key in PEM form). Without it, builds still run their tests but no
+release is published. Keep a copy of the key somewhere safe: if it's lost, a
+new key pair means every PC needs one manual reinstall to trust the new key.
+
 ## Security notes
+
+- Auto-update runs whatever this repository releases as SYSTEM on every client
+  PC, so protect the GitHub account with two-factor sign-in. The signature check
+  stops a release file uploaded outside the build from being installed.
 
 - Credentials are encrypted with Windows DPAPI (machine scope) and the settings
   folder is limited to SYSTEM and Administrators. A local administrator can still

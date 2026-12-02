@@ -91,6 +91,21 @@ jobs:
           if (-not ((Get-Content $log -Raw) -match 'settings from config')) { throw "SYSTEM did not read the encrypted settings" }
 
           & $prog status
+
+          # Self-update mechanics: Windows must let the running exe be renamed
+          # aside and a new one put in its place (what updater.apply does).
+          $p = Start-Process $prog -ArgumentList 'wait' -PassThru -WindowStyle Hidden
+          Start-Sleep 3
+          Move-Item $prog "$prog.old"
+          Copy-Item $env:EXE $prog
+          if (-not (Test-Path $prog) -or -not (Test-Path "$prog.old")) { throw "running exe could not be swapped" }
+          $p.WaitForExit()
+          & $prog --version; if ($LASTEXITCODE) { throw "swapped exe does not run" }
+          Remove-Item "$prog.old"
+          & $prog update --check
+          Write-Host "update check exit code $LASTEXITCODE (2 = GitHub not reachable, allowed)"
+          if ($LASTEXITCODE -eq 1) { throw "update check failed" }
+
           & $prog uninstall --yes
           Start-Sleep 8
           schtasks /Query /TN "Dubber Transcript Sync" 2>$null
@@ -100,6 +115,20 @@ jobs:
           if (-not (Test-Path $data)) { throw "data folder should be kept" }
           Write-Host "Install / run / uninstall checks passed"
           $global:LASTEXITCODE = 0
+
+      - name: Sign for self-update
+        if: github.ref == 'refs/heads/main'
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if (-not $env:UPDATE_SIGNING_KEY) {
+            Write-Host "::error::The UPDATE_SIGNING_KEY secret is not set, so this build can't be signed for auto-update. See README > Releases and auto-update."
+            exit 1
+          }
+          python -c "import os,base64; from cryptography.hazmat.primitives.serialization import load_pem_private_key as L; k=L(os.environ['UPDATE_SIGNING_KEY'].encode(),None); d=open(r'dist\DubberTranscriptSync.exe','rb').read(); open(r'dist\DubberTranscriptSync.exe.sig','w').write(base64.b64encode(k.sign(d)).decode())"
+          if ($LASTEXITCODE) { exit 1 }
+          python -c "import sys,base64; sys.path.insert(0,'src'); from dubbersync import updater; d=open(r'dist\DubberTranscriptSync.exe','rb').read(); s=open(r'dist\DubberTranscriptSync.exe.sig').read(); assert updater.verify(d,s), 'signature does not match the public key in updater.py'; print('signature verified against the embedded public key')"
+          if ($LASTEXITCODE) { exit 1 }
 
       - name: Checksum
         run: |
@@ -112,6 +141,7 @@ jobs:
           name: DubberTranscriptSync-${{ env.VERSION }}
           path: |
             dist/DubberTranscriptSync.exe
+            dist/DubberTranscriptSync.exe.sig
             dist/SHA256SUMS.txt
 
       - name: Publish release
@@ -119,7 +149,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v$env:VERSION" dist\DubberTranscriptSync.exe dist\SHA256SUMS.txt `
+          gh release create "v$env:VERSION" dist\DubberTranscriptSync.exe dist\DubberTranscriptSync.exe.sig dist\SHA256SUMS.txt `
             --title "Dubber Transcript Sync $env:VERSION" `
             --notes "Built from $env:GITHUB_SHA. Download DubberTranscriptSync.exe and run it as an administrator to install." `
             --target $env:GITHUB_SHA

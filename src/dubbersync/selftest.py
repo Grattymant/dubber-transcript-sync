@@ -72,6 +72,20 @@ def main():
         sync.configure(data, "acct", "au")
         check("sync paths follow data folder", sync.OUTPUT_DIR == data / "transcripts"
               and sync.STATE_FILE == data / "sync_state.json")
+        from . import updater
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives import serialization
+        import base64
+        k = Ed25519PrivateKey.generate()
+        pub = base64.b64encode(k.public_key().public_bytes(serialization.Encoding.Raw,
+                                                           serialization.PublicFormat.Raw)).decode()
+        blob = b"exe bytes" * 1000
+        sig = base64.b64encode(k.sign(blob)).decode()
+        check("update signature accepted", updater.verify(blob, sig, [pub]))
+        check("tampered update refused", not updater.verify(blob + b"x", sig, [pub]))
+        check("update signed by another key refused", not updater.verify(blob, sig))
+        check("version compare", updater.parse_version("v1.0.10") > updater.parse_version("1.0.9"))
+        check("release key embedded", len(base64.b64decode(updater.PUBLIC_KEYS[0])) == 32)
         from .cli import configure_modules
         configure_modules(config.Settings(account_id="acct", data_dir=str(data), backfill_days=7))
         check("first-run history setting applied", sync.BACKFILL_CUTOFF_DAYS == 7)
