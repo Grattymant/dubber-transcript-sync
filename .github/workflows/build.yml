@@ -22,9 +22,9 @@ jobs:
       VERSION: 1.0.${{ github.run_number }}
       EXE: dist\DubberTranscriptSync.exe
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -66,6 +66,10 @@ jobs:
 
           $prog = 'C:\Program Files\DubberTranscriptSync\DubberTranscriptSync.exe'
           if (-not (Test-Path $prog)) { throw "program not copied" }
+          icacls 'C:\ProgramData\DubberTranscriptSync\config.json'
+          $acl = (icacls 'C:\ProgramData\DubberTranscriptSync\config.json') -join ' '
+          if ($acl -notmatch 'SYSTEM:') { throw "settings file not readable by SYSTEM" }
+          if ($acl -match 'Users:') { throw "settings file readable by ordinary users" }
           $cfg = Get-Content 'C:\ProgramData\DubberTranscriptSync\config.json' -Raw
           if ($cfg -match 'ci-secret-value|ci-auth-token') { throw "secrets stored in plain text" }
           schtasks /Query /TN "Dubber Transcript Sync" /V /FO LIST | Select-String 'Task To Run|Run As User|Next Run'

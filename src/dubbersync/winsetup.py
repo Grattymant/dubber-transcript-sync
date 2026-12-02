@@ -116,13 +116,17 @@ def lock_down(path: Path, viewers=""):
     everyone else loses access. Inheritance from the parent is removed."""
     if not is_windows():
         return
+    # 1. The folder itself: explicit, inheritable permissions only.
     cmd = ["icacls", str(path), "/inheritance:r",
            "/grant:r", f"{SID_SYSTEM}:(OI)(CI)F",
            "/grant:r", f"{SID_ADMINS}:(OI)(CI)F"]
     for v in [x.strip() for x in viewers.split(",") if x.strip()]:
         cmd += ["/grant:r", f"{v}:(OI)(CI)RX"]
-    cmd += ["/T", "/C", "/Q"]
     _run(cmd)
+    # 2. Anything already inside: drop its own permissions and inherit the
+    #    folder's. (Applying step 1 recursively would strip files bare.)
+    if any(path.iterdir()):
+        _run(["icacls", str(path / "*"), "/reset", "/T", "/C", "/Q"])
 
 
 # --- scheduled task ----------------------------------------------------------
