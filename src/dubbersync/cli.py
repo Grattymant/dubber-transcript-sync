@@ -282,7 +282,8 @@ NEEDS_ADMIN = {"repair", "dashboard", "test", "status", "install", "uninstall", 
 
 
 def main(argv=None):
-    from . import winsetup
+    from . import winsetup, independent_child_env
+    os.environ.update(independent_child_env())   # children never share our unpacked files
     argv = list(sys.argv[1:] if argv is None else argv)
     frozen = getattr(sys, "frozen", False)
 

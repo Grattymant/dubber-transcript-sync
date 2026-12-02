@@ -137,6 +137,30 @@ jobs:
           Write-Host "Standard user: task status readable, Sync now works"
           Remove-LocalUser dtsuser
 
+          # Tray restart after its exe is updated (what self-update does). The new
+          # copy must start cleanly on its own files, not the old copy's.
+          $env:DUBBERSYNC_TRAY_POLL = '5'
+          $ready = 'C:\DTS-tray-ready.txt'
+          $env:DUBBERSYNC_TRAY_READY_FILE = $ready
+          Remove-Item $ready -ErrorAction SilentlyContinue
+          Start-Process $tray
+          foreach ($i in 1..30) { Start-Sleep 1; if (Test-Path $ready) { break } }
+          if (-not (Test-Path $ready)) { throw "tray did not start" }
+          $first = (Get-Content $ready).Split(' ')[0]
+          Remove-Item $ready
+          Move-Item $tray "$tray.old"; Copy-Item "$tray.old" $tray; (Get-Item $tray).LastWriteTime = Get-Date
+          foreach ($i in 1..60) { Start-Sleep 1; if (Test-Path $ready) { break } }
+          if (-not (Test-Path $ready)) { throw "tray did not restart after its exe was updated" }
+          $second = (Get-Content $ready).Split(' ')[0]
+          if ($second -eq $first) { throw "tray restart reused the old process" }
+          Start-Sleep 5
+          if (-not (Get-Process -Id $second -ErrorAction SilentlyContinue)) { throw "restarted tray exited" }
+          $n = @(Get-Process DubberTray -ErrorAction SilentlyContinue).Count
+          Write-Host "Tray restarted cleanly after update (pid $first -> $second, $n tray process(es))"
+          Get-CimInstance Win32_Process -Filter "Name='DubberTray.exe'" | Invoke-CimMethod -MethodName Terminate | Out-Null
+          Start-Sleep 2; Remove-Item "$tray.old" -ErrorAction SilentlyContinue
+          Remove-Item Env:DUBBERSYNC_TRAY_POLL, Env:DUBBERSYNC_TRAY_READY_FILE
+
           & $prog status
 
           # Self-update mechanics: Windows must let the running exe be renamed

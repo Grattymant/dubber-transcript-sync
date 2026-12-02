@@ -18,10 +18,10 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import APP_NAME, TASK_NAME
+from . import APP_NAME, TASK_NAME, independent_child_env
 
-POLL_IDLE = 60
-POLL_RUNNING = 5
+POLL_IDLE = int(os.environ.get("DUBBERSYNC_TRAY_POLL", "60"))
+POLL_RUNNING = min(5, POLL_IDLE)
 CREATE_NO_WINDOW = 0x08000000
 REG_KEY = r"Software\DubberTranscriptSync"
 
@@ -99,10 +99,25 @@ def make_image(size=64, busy=False):
 
 
 # --- single instance ----------------------------------------------------------
-def already_running():
+_mutex = None
+
+
+def already_running(wait_seconds=15):
+    """True if another tray is running in this session. Waits a little first,
+    because after an update the old tray starts the new one and then exits."""
+    global _mutex
     import ctypes
-    ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\DubberTranscriptSyncTray")
-    return ctypes.windll.kernel32.GetLastError() == 183   # ERROR_ALREADY_EXISTS
+    k32 = ctypes.windll.kernel32
+    deadline = time.time() + wait_seconds
+    while True:
+        h = k32.CreateMutexW(None, False, "Local\\DubberTranscriptSyncTray")
+        if k32.GetLastError() != 183:   # ERROR_ALREADY_EXISTS
+            _mutex = h
+            return False
+        k32.CloseHandle(h)
+        if time.time() >= deadline:
+            return True
+        time.sleep(0.5)
 
 
 # --- the tray -----------------------------------------------------------------
@@ -159,7 +174,7 @@ class Tray:
             if self._mtime() != self.exe_mtime:   # updated: restart on the new version
                 time.sleep(3)
                 try:
-                    subprocess.Popen([sys.executable], close_fds=True)
+                    subprocess.Popen([sys.executable], close_fds=True, env=independent_child_env())
                 finally:
                     self.exit()
                 return
@@ -218,7 +233,13 @@ class Tray:
 
     def run(self):
         threading.Thread(target=self.poll, daemon=True).start()
-        self.icon.run()
+
+        def ready(icon):
+            icon.visible = True
+            marker = os.environ.get("DUBBERSYNC_TRAY_READY_FILE")   # build test hook
+            if marker:
+                Path(marker).write_text(f"{os.getpid()} {datetime.now().isoformat()}")
+        self.icon.run(setup=ready)
 
 
 def main(argv=None):
@@ -229,7 +250,11 @@ def main(argv=None):
         if "--selftest-task" in argv and t.info is None:
             return 3          # the sync task can't be read by this user
         return 0
-    if os.name != "nt" or already_running():
+    if os.name != "nt":
+        return 0
+    # Everything this process starts (Settings, a restarted tray) is a separate program.
+    os.environ.update(independent_child_env())
+    if already_running():
         return 0
     Tray().run()
     return 0

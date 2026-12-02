@@ -266,9 +266,32 @@ def ensure_tray_current(log=print):
         return False
     if tray_exe().exists() and same_file(src, tray_exe()):
         return False
+    if tray_exe().exists() and not _tray_restart_safe():
+        # Trays from 1.0.7 and earlier restart themselves in a way that crashes
+        # the new copy. Close them instead; they come back at next sign-in.
+        stop_tray_processes()
+        log("Closed running tray icons from an older version; they reappear at next sign-in")
     replace_file(src, tray_exe())
+    _mark_tray_restart_safe()
     log(f"Updated {TRAY_EXE}")
     return True
+
+
+def _tray_restart_safe():
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, APP_KEY, 0,
+                            winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as k:
+            return winreg.QueryValueEx(k, "TrayRestartSafe")[0] == 1
+    except OSError:
+        return False
+
+
+def _mark_tray_restart_safe():
+    import winreg
+    with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, APP_KEY, 0,
+                            winreg.KEY_WRITE | winreg.KEY_WOW64_64KEY) as k:
+        winreg.SetValueEx(k, "TrayRestartSafe", 0, winreg.REG_DWORD, 1)
 
 
 def _powershell(script, check=True):
