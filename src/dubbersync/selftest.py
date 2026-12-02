@@ -69,6 +69,13 @@ def main():
         check("tag matching", set(m.match("I want to CANCEL. Can I make-a booking?")) == {0, 1})
         check("direction rules", [dashboard.classify(f, t)[0] for f, t, _ in calls] ==
               ["Outbound", "Inbound", "Meeting"])
+        C = dashboard.classify
+        check("Dubber call_type used when both sides are numbers",
+              C("+61740001111", "+61400000001", "outbound", "Jo Smith") == ("Outbound", "Jo Smith")
+              and C("+61400000001", "+61740001111", "inbound", "Jo Smith") == ("Inbound", "Jo Smith")
+              and C("+61400000001", "+61740001111", "inbound", None) == ("Inbound", "+61740001111"))
+        check("extension to extension is Internal", C("201", "305", "outbound", "Reception")[0] == "Internal")
+        check("no call_type and both numbers stays Other", C("+61400000001", "+61740001111")[0] == "Other")
         sync.configure(data, "acct", "au")
         check("sync paths follow data folder", sync.OUTPUT_DIR == data / "transcripts"
               and sync.STATE_FILE == data / "sync_state.json")

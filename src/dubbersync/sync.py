@@ -310,6 +310,10 @@ def write_transcript_file(output_dir, rec, transcript):
         "to": rec.get("to"),
         "from": rec.get("from"),
         "dub_point_id": rec.get("dub_point_id"),
+        "call_type": rec.get("call_type"),
+        "channel": rec.get("channel"),
+        "from_label": rec.get("from_label"),
+        "to_label": rec.get("to_label"),
         "transcript_text": text,
         "document_sentiment": transcript.get("document_sentiment"),
     }, indent=2))
@@ -354,6 +358,86 @@ def retry_pending(token, state, calls_used, output_dir):
                 del state["pending"][rec_id]
 
         save_state(state)  # incremental, same reasoning as the main loop
+
+
+# --- One-off metadata fill for files saved before 3 Dec 2026 ---
+METADATA_FIELDS = ("call_type", "channel", "from_label", "to_label")
+
+
+def backfill_metadata(token, state, calls_used, output_dir):
+    """Older transcript files lack Dubber's call_type (inbound/outbound) and
+    channel (the recorded staff member). Walk the recordings list (100 per
+    call) back to the oldest such file and add those fields. Resumes on the
+    next run if the call budget runs out; marked done once complete."""
+    if state.get("metadata_v2_done"):
+        return
+    missing, oldest = {}, None
+    for p in Path(output_dir).glob("[12][0-9][0-9][0-9]/[01][0-9]/*.json"):
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if "call_type" in d:
+            continue
+        missing[str(d.get("id"))] = p
+        try:
+            t = parsedate_to_datetime(d["start_time"])
+            oldest = t if oldest is None or t < oldest else oldest
+        except Exception:
+            pass
+    if not missing:
+        state["metadata_v2_done"] = True
+        save_state(state)
+        return
+    log(f"Adding call direction and staff to {len(missing)} earlier transcript file(s)...")
+    headers = {"Authorization": f"Bearer {token}"}
+    before_id, patched = state.get("metadata_v2_cursor"), 0   # resume where the last run stopped
+    stop_at = oldest - timedelta(days=1) if oldest else None
+    while True:
+        if calls_used[0] >= DAILY_CALL_BUDGET:
+            log(f"Call budget reached; {patched} file(s) updated so far — continuing next run.")
+            save_state(state)
+            return
+        params = {"count": PAGE_COUNT}
+        if before_id:
+            params["before_id"] = before_id
+        r = rate_limited_get(f"https://api.dubber.net/{REGION}/v1/accounts/{ACCOUNT_ID}/recordings",
+                             headers, params)
+        calls_used[0] += 1
+        r.raise_for_status()
+        page = r.json().get("recordings", [])
+        for rec in page:
+            p = missing.pop(str(rec.get("id")), None)
+            if p is None:
+                continue
+            try:
+                d = json.loads(p.read_text(encoding="utf-8"))
+                for k in METADATA_FIELDS:
+                    d[k] = rec.get(k)
+                tmp = p.with_suffix(".tmp")
+                tmp.write_text(json.dumps(d, indent=2), encoding="utf-8")
+                os.replace(tmp, p)
+                patched += 1
+            except Exception as e:
+                log(f"  couldn't update {p.name}: {e}")
+        if not page or len(page) < PAGE_COUNT or not missing:
+            break
+        if stop_at and parsedate_to_datetime(page[-1]["start_time"]) < stop_at:
+            break
+        before_id = page[-1]["id"]
+        state["metadata_v2_cursor"] = before_id
+    state.pop("metadata_v2_cursor", None)
+    for p in list(missing.values()):   # not on the list any more (deleted in Dubber)
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+            for k in METADATA_FIELDS:
+                d.setdefault(k, None)
+            p.write_text(json.dumps(d, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+    state["metadata_v2_done"] = True
+    save_state(state)
+    log(f"Call direction and staff added to {patched} earlier file(s).")
 
 
 # --- Main sync ---
@@ -406,6 +490,10 @@ def sync(mashery_id, mashery_secret, auth_id, auth_token, output_dir=None):
                         "to": rec.get("to"),
                         "from": rec.get("from"),
                         "dub_point_id": rec.get("dub_point_id"),
+                        "call_type": rec.get("call_type"),
+                        "channel": rec.get("channel"),
+                        "from_label": rec.get("from_label"),
+                        "to_label": rec.get("to_label"),
                     },
                     "first_seen": datetime.now(timezone.utc).isoformat(),
                     "attempts": 1,
@@ -436,6 +524,11 @@ def sync(mashery_id, mashery_secret, auth_id, auth_token, output_dir=None):
         status = "complete"
     else:
         status = "INCOMPLETE (watermark not advanced; next run continues)"
+
+    try:
+        backfill_metadata(token, state, calls_used, output_dir)
+    except Exception as e:
+        log(f"WARNING: couldn't add direction/staff to earlier files this run: {e}")
 
     log(f"Done. {calls_used[0]} calls used. {len(new_recordings)} new recording(s): "
         f"{written} written, {queued} queued for retry. Run {status}.")

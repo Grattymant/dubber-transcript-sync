@@ -127,23 +127,38 @@ def _is_external(party):
     return p in ("", "anonymous") or bool(re.fullmatch(r"\+?\d+", p))
 
 
-def classify(frm, to):
-    """Returns (direction, staff member). Dubber's From/To hold the staff
-    member's name on our side and a phone number on the other side."""
+def _is_extension(party):
+    p = (party or "").strip()
+    return p.isdigit() and len(p) <= 6
+
+
+def classify(frm, to, call_type=None, channel=None):
+    """Returns (direction, staff member).
+
+    Dubber's own call_type (inbound/outbound) and channel (the recorded staff
+    member) are used when the transcript file has them (saved from 3 Dec 2026,
+    and added to older files by the next sync). Otherwise direction is worked
+    out from From/To: a staff name on one side and a phone number on the other.
+    Staff-to-staff calls are Internal either way: names on both sides (Teams)
+    or short extension numbers on both sides (desk phones)."""
     f, t = (frm or "").strip(), (to or "").strip()
+    ch = (channel or "").strip()
     tl = t.lower()
     if tl == "meeting":
-        return "Meeting", f
-    if "voicemail" in tl:
-        return "Voicemail", f
+        return "Meeting", ch or f
+    if "voicemail" in tl or "voicemail" in f.lower():
+        return "Voicemail", ch or f
     f_ext, t_ext = _is_external(f), _is_external(t)
-    if not f_ext and not t_ext:
-        return "Internal", f
+    if (not f_ext and not t_ext) or (_is_extension(f) and _is_extension(t)):
+        return "Internal", ch or f
+    ct = (call_type or "").strip().lower()
+    if ct in ("inbound", "outbound"):
+        return ct.capitalize(), ch or (t if ct == "inbound" else f)
     if not f_ext and t_ext:
-        return "Outbound", f
+        return "Outbound", ch or f
     if f_ext and not t_ext:
-        return "Inbound", t
-    return "Other", ""
+        return "Inbound", ch or t
+    return "Other", ch
 
 
 # --- Build ------------------------------------------------------------------
@@ -185,7 +200,7 @@ def build():
     terms, term_ix = [], {}
     calls, texts = [], []
     for lts, d, _ in rows:
-        direction, member = classify(d.get("from"), d.get("to"))
+        direction, member = classify(d.get("from"), d.get("to"), d.get("call_type"), d.get("channel"))
         if member and member not in staff_ix:
             staff_ix[member] = len(staff)
             staff.append(member)
