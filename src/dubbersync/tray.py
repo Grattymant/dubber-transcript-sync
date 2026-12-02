@@ -238,7 +238,7 @@ class Tray:
             icon.visible = True
             marker = os.environ.get("DUBBERSYNC_TRAY_READY_FILE")   # build test hook
             if marker:
-                Path(marker).write_text(f"{os.getpid()} {datetime.now().isoformat()}")
+                Path(marker).write_text(f"{os.getpid()} {getattr(sys, '_MEIPASS', '')}")
         self.icon.run(setup=ready)
 
 
