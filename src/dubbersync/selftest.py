@@ -1,0 +1,83 @@
+"""Checks run by the Windows build (`DubberTranscriptSync.exe selftest`) and by
+the unit tests: encryption round trip, settings file, task definition, report
+page build and tag matching. No network, no system changes."""
+
+import json
+import os
+import sys
+import tempfile
+import xml.dom.minidom
+from email.utils import format_datetime
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+
+def main():
+    from . import config, dashboard, sync, winsetup, __version__
+    failures = []
+
+    def check(name, cond):
+        print(("PASS " if cond else "FAIL ") + name)
+        if not cond:
+            failures.append(name)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        os.environ["DUBBERSYNC_CONFIG_DIR"] = str(tmp / "cfg")
+
+        if os.name == "nt":
+            secret = "s3cr\u00e9t-value"
+            check("DPAPI round trip", config.unprotect(config.protect(secret)) == secret)
+            s = config.Settings(account_id="acct", mashery_id="mid", mashery_secret="msec",
+                                auth_id="aid", auth_token="atok", data_dir=str(tmp / "data"))
+            config.save(s)
+            raw = config.config_path().read_text(encoding="utf-8")
+            check("secrets not stored in plain text", all(v not in raw for v in ("msec", "atok", "aid")))
+            back = config.load()
+            check("settings load back", (back.mashery_secret, back.auth_token, back.data_dir) ==
+                  ("msec", "atok", str(tmp / "data")) and back.source == "config")
+
+        xml_text = winsetup.task_xml(Path(r"C:\Program Files\DubberTranscriptSync\DubberTranscriptSync.exe"),
+                                     Path(r"C:\DubberTranscriptSync"), "19:05")
+        dom = xml.dom.minidom.parseString(xml_text.replace('encoding="UTF-16"', 'encoding="UTF-8"').encode())
+        check("task XML: runs as SYSTEM", dom.getElementsByTagName("UserId")[0].firstChild.data == "S-1-5-18")
+        check("task XML: catches up missed runs",
+              dom.getElementsByTagName("StartWhenAvailable")[0].firstChild.data == "true")
+        check("task XML: time", "T19:05:00" in dom.getElementsByTagName("StartBoundary")[0].firstChild.data)
+
+        data = tmp / "data"
+        tz = timezone(timedelta(hours=10))
+        calls = [("Jo Smith", "+61400000001", "I'm not happy, I want to cancel."),
+                 ("+61400000002", "Jo Smith", "Can I make a booking?"),
+                 ("Jo Smith", "meeting", "Morning all.")]
+        for i, (f, t, text) in enumerate(calls):
+            d = datetime(2026, 11, 18, 9 + i, tzinfo=tz)
+            p = data / "transcripts" / "2026" / "11"
+            p.mkdir(parents=True, exist_ok=True)
+            (p / f"{i}.json").write_text(json.dumps({
+                "id": str(i), "start_time": format_datetime(d), "duration": 60, "from": f, "to": t,
+                "dub_point_id": "x", "transcript_text": text, "document_sentiment": 0.1}))
+        example = winsetup.resource("tag_rules_example.json")
+        check("example tag rules bundled", example.exists())
+        if example.exists():
+            (data / "tag_rules.json").write_text(example.read_text(encoding="utf-8"), encoding="utf-8")
+        dashboard.configure(data)
+        n = dashboard.build()
+        page = data / "call_dashboard.html"
+        check("report page built", n == 3 and page.exists() and page.stat().st_size > 20000)
+        m = dashboard.TagMatcher({"#Cancel": ["cancel"], "#Book": ["make a booking"]})
+        check("tag matching", set(m.match("I want to CANCEL. Can I make-a booking?")) == {0, 1})
+        check("direction rules", [dashboard.classify(f, t)[0] for f, t, _ in calls] ==
+              ["Outbound", "Inbound", "Meeting"])
+        sync.configure(data, "acct", "au")
+        check("sync paths follow data folder", sync.OUTPUT_DIR == data / "transcripts"
+              and sync.STATE_FILE == data / "sync_state.json")
+        check("ids on disk", sync.ids_on_disk(sync.OUTPUT_DIR) == {"0", "1", "2"})
+
+    print(f"\nDubber Transcript Sync {__version__}: "
+          + ("all checks passed" if not failures else f"{len(failures)} FAILED"))
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

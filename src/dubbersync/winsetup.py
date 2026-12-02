@@ -1,0 +1,289 @@
+"""Install, reconfigure and uninstall on Windows: folders, permissions,
+encrypted settings, the scheduled task and the Programs & Features entry.
+Used by both the setup window and the silent `install` command."""
+
+import os
+import shutil
+import subprocess
+import sys
+from datetime import date
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+import requests
+
+from . import APP_NAME, EXE_NAME, TASK_NAME, __version__, config
+
+SID_SYSTEM = "*S-1-5-18"
+SID_ADMINS = "*S-1-5-32-544"
+UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\DubberTranscriptSync"
+CREATE_NO_WINDOW = 0x08000000
+
+
+def is_windows():
+    return os.name == "nt"
+
+
+def is_admin():
+    if not is_windows():
+        return os.geteuid() == 0 if hasattr(os, "geteuid") else False
+    import ctypes
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def relaunch_elevated(args):
+    """Start this program again with a UAC prompt. Returns True if launched."""
+    import ctypes
+    exe = sys.executable
+    params = subprocess.list2cmdline(args if getattr(sys, "frozen", False) else [sys.argv[0]] + args)
+    rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params, None, 1)
+    return rc > 32
+
+
+def install_dir():
+    base = os.environ.get("ProgramFiles") or r"C:\Program Files"
+    return Path(base) / "DubberTranscriptSync"
+
+
+def installed_exe():
+    return install_dir() / EXE_NAME
+
+
+def resource(name):
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent.parent / "packaging"))
+    p = base / name
+    return p if p.exists() else Path(__file__).resolve().parent.parent.parent / "packaging" / name
+
+
+def _run(cmd, check=True):
+    kw = {"capture_output": True, "text": True}
+    if is_windows():
+        kw["creationflags"] = CREATE_NO_WINDOW
+    r = subprocess.run(cmd, **kw)
+    if check and r.returncode != 0:
+        raise RuntimeError(f"{cmd[0]} failed ({r.returncode}): {(r.stderr or r.stdout).strip()}")
+    return r
+
+
+# --- connection test -------------------------------------------------------
+def test_connection(s):
+    """Returns (ok, message). Checks the token exchange, then that the account
+    ID is reachable with those credentials."""
+    missing = s.missing()
+    if missing:
+        return False, "Fill in: " + ", ".join(m.replace("_", " ") for m in missing)
+    base = f"https://api.dubber.net/{s.region or 'au'}/v1"
+    try:
+        r = requests.post(f"{base}/token", data={
+            "client_id": s.mashery_id, "client_secret": s.mashery_secret,
+            "username": s.auth_id, "password": s.auth_token, "grant_type": "password"},
+            timeout=30)
+    except requests.RequestException as e:
+        return False, f"Couldn't reach api.dubber.net ({e.__class__.__name__}). Check the internet connection and firewall."
+    if r.status_code != 200:
+        hint = ("Check the API key and secret (developer.dubber.net)"
+                if r.status_code in (401, 403) and "client" in r.text.lower()
+                else "Check the API key/secret and the Auth ID/Auth Token")
+        return False, f"Dubber rejected the credentials (HTTP {r.status_code}). {hint}."
+    try:
+        token = r.json()["access_token"]
+    except Exception:
+        return False, "Dubber's token response wasn't understood."
+    try:
+        r2 = requests.get(f"{base}/accounts/{s.account_id}/recordings",
+                          headers={"Authorization": f"Bearer {token}"},
+                          params={"count": 1}, timeout=30)
+    except requests.RequestException as e:
+        return False, f"Signed in, but the recordings check failed ({e.__class__.__name__})."
+    if r2.status_code == 404:
+        return False, f"Signed in, but account ID '{s.account_id}' wasn't found."
+    if r2.status_code in (401, 403):
+        return False, (f"Signed in, but these credentials can't read recordings for "
+                       f"'{s.account_id}' (HTTP {r2.status_code}). Check Premium API access.")
+    if r2.status_code != 200:
+        return False, f"Signed in, but the recordings check returned HTTP {r2.status_code}."
+    recs = r2.json().get("recordings", [])
+    newest = recs[0].get("start_time") if recs else None
+    return True, "Connected." + (f" Newest recording: {newest}." if newest else " No recordings yet.")
+
+
+# --- permissions -------------------------------------------------------------
+def lock_down(path: Path, viewers=""):
+    """SYSTEM and Administrators get full control, named viewers get read;
+    everyone else loses access. Inheritance from the parent is removed."""
+    if not is_windows():
+        return
+    cmd = ["icacls", str(path), "/inheritance:r",
+           "/grant:r", f"{SID_SYSTEM}:(OI)(CI)F",
+           "/grant:r", f"{SID_ADMINS}:(OI)(CI)F"]
+    for v in [x.strip() for x in viewers.split(",") if x.strip()]:
+        cmd += ["/grant:r", f"{v}:(OI)(CI)RX"]
+    cmd += ["/T", "/C", "/Q"]
+    _run(cmd)
+
+
+# --- scheduled task ----------------------------------------------------------
+def task_xml(exe: Path, data_dir: Path, run_time: str) -> str:
+    hh, mm = (int(x) for x in run_time.split(":"))
+    start = f"{date.today().isoformat()}T{hh:02d}:{mm:02d}:00"
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Author>{escape(APP_NAME)}</Author>
+    <Description>Daily Dubber transcript sync and report page rebuild. Installed by {escape(APP_NAME)} {__version__}.</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <CalendarTrigger>
+      <StartBoundary>{start}</StartBoundary>
+      <Enabled>true</Enabled>
+      <ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>
+    </CalendarTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>S-1-5-18</UserId>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>true</RunOnlyIfNetworkAvailable>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <ExecutionTimeLimit>PT6H</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{escape(str(exe))}</Command>
+      <Arguments>run</Arguments>
+      <WorkingDirectory>{escape(str(data_dir))}</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
+"""
+
+
+def register_task(exe: Path, data_dir: Path, run_time: str):
+    xml_path = config.program_data_dir() / "task.xml"
+    xml_path.write_text(task_xml(exe, data_dir, run_time), encoding="utf-16")
+    try:
+        _run(["schtasks", "/Create", "/TN", TASK_NAME, "/XML", str(xml_path), "/F"])
+    finally:
+        xml_path.unlink(missing_ok=True)
+
+
+def task_status():
+    if not is_windows():
+        return "not Windows"
+    r = _run(["schtasks", "/Query", "/TN", TASK_NAME, "/V", "/FO", "LIST"], check=False)
+    if r.returncode != 0:
+        return "not installed"
+    keep = ("Status:", "Next Run Time:", "Last Run Time:", "Last Result:", "Task To Run:")
+    return "\n".join(l.strip() for l in r.stdout.splitlines() if l.strip().startswith(keep))
+
+
+# --- Programs & Features entry ------------------------------------------------
+def register_uninstall_entry(exe: Path):
+    import winreg
+    with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, UNINSTALL_KEY, 0,
+                            winreg.KEY_WRITE | winreg.KEY_WOW64_64KEY) as k:
+        for name, val in [("DisplayName", APP_NAME), ("DisplayVersion", __version__),
+                          ("Publisher", "XRX Business Centre"),
+                          ("InstallLocation", str(exe.parent)),
+                          ("DisplayIcon", str(exe)),
+                          ("UninstallString", f'"{exe}" uninstall'),
+                          ("ModifyPath", f'"{exe}"')]:
+            winreg.SetValueEx(k, name, 0, winreg.REG_SZ, val)
+        winreg.SetValueEx(k, "NoRepair", 0, winreg.REG_DWORD, 1)
+
+
+def remove_uninstall_entry():
+    import winreg
+    try:
+        winreg.DeleteKeyEx(winreg.HKEY_LOCAL_MACHINE, UNINSTALL_KEY, winreg.KEY_WOW64_64KEY, 0)
+    except FileNotFoundError:
+        pass
+
+
+# --- install / uninstall ------------------------------------------------------
+def install(s, *, copy_exe=True, start_now=False, log=print):
+    """Apply settings. Safe to run again to change settings."""
+    if not is_windows():
+        raise RuntimeError("Install only runs on Windows.")
+    hh, mm = s.run_time.split(":")
+    if not (0 <= int(hh) < 24 and 0 <= int(mm) < 60):
+        raise ValueError("Daily run time must be HH:MM, 24-hour.")
+
+    data_dir = Path(s.data_dir)
+    log(f"Creating data folder {data_dir}")
+    (data_dir / "transcripts").mkdir(parents=True, exist_ok=True)
+    example = resource("tag_rules_example.json")
+    if example.exists() and not (data_dir / "tag_rules_example.json").exists():
+        shutil.copy(example, data_dir / "tag_rules_example.json")
+    if s.restrict_data:
+        log("Restricting data folder to SYSTEM, Administrators"
+            + (f" and {s.viewers}" if s.viewers.strip() else ""))
+        lock_down(data_dir, s.viewers)
+
+    log("Saving encrypted settings")
+    config.save(s)
+    lock_down(config.program_data_dir())
+
+    exe = Path(sys.executable)
+    if copy_exe and getattr(sys, "frozen", False):
+        target = installed_exe()
+        if exe.resolve() != target.resolve():
+            log(f"Copying program to {target}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_suffix(".new")
+            shutil.copy2(exe, tmp)
+            os.replace(tmp, target)
+        exe = target
+
+    log(f"Creating scheduled task '{TASK_NAME}' (daily at {s.run_time}, runs as SYSTEM)")
+    register_task(exe, data_dir, s.run_time)
+    if getattr(sys, "frozen", False):
+        register_uninstall_entry(exe)
+
+    if start_now:
+        log("Starting the first sync in the background")
+        _run(["schtasks", "/Run", "/TN", TASK_NAME])
+    log("Done.")
+    return exe
+
+
+def uninstall(log=print):
+    """Removes the task, settings, program and Programs & Features entry.
+    The data folder (transcripts, report page, log) is left in place."""
+    data_dir = None
+    try:
+        data_dir = config.load().data_dir
+    except Exception:
+        pass
+    if is_windows():
+        log(f"Removing scheduled task '{TASK_NAME}'")
+        _run(["schtasks", "/Delete", "/TN", TASK_NAME, "/F"], check=False)
+    log("Removing encrypted settings")
+    config.delete()
+    if is_windows():
+        remove_uninstall_entry()
+        target = installed_exe()
+        if target.exists():
+            log(f"Removing {target.parent}")
+            if Path(sys.executable).resolve() == target.resolve():
+                # A running program can't delete itself: hand it to cmd.
+                subprocess.Popen(
+                    f'cmd /c ping 127.0.0.1 -n 4 > nul & del /f /q "{target}" & rmdir "{target.parent}"',
+                    creationflags=CREATE_NO_WINDOW | 0x00000008)  # DETACHED_PROCESS
+            else:
+                shutil.rmtree(target.parent, ignore_errors=True)
+    log("Done." + (f" Transcripts and the report page were kept in {data_dir}." if data_dir else ""))
+    return data_dir

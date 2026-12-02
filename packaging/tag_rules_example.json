@@ -1,0 +1,9 @@
+{
+  "_about": "Example only. Copy this file to tag_rules.json and replace the tags and phrases with the customer's own. Each tag lists the phrases that mark a call with it. Matching is whole phrases only, and ignores case, accents and punctuation. Tag names conventionally start with #. Delete tag_rules.json (or never create it) to run the report page without tags.",
+  "rules": {
+    "#Complaint": ["not happy", "complaint", "disappointed", "unacceptable", "speak to a manager"],
+    "#Cancellation": ["cancel", "cancellation", "cancelled", "refund"],
+    "#New Booking": ["make a booking", "book in", "new booking", "reservation"],
+    "#Payment": ["invoice", "payment", "pay the balance", "deposit"]
+  }
+}
