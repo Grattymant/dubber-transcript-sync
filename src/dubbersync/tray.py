@@ -174,7 +174,7 @@ class Tray:
             if self._mtime() != self.exe_mtime:   # updated: restart on the new version
                 time.sleep(3)
                 try:
-                    subprocess.Popen([sys.executable], close_fds=True, env=independent_child_env())
+                    subprocess.Popen([sys.executable], close_fds=True)
                 finally:
                     self.exit()
                 return
@@ -253,7 +253,6 @@ def main(argv=None):
     if os.name != "nt":
         return 0
     # Everything this process starts (Settings, a restarted tray) is a separate program.
-    os.environ.update(independent_child_env())
     if already_running():
         return 0
     Tray().run()
