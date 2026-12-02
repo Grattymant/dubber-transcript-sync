@@ -104,17 +104,22 @@ class Setup(tk.Tk):
         ttk.Entry(inst, textvariable=self.v["run_time"], width=8).grid(row=1, column=1, sticky="w", **pad)
         ttk.Label(inst, text="24-hour HH:MM. A missed run happens when the PC is next on.",
                   foreground="#555").grid(row=1, column=2, sticky="w", **pad)
+        ttk.Label(inst, text="First-run history (days)").grid(row=2, column=0, sticky="w", **pad)
+        self.v["backfill_days"] = tk.StringVar(value=str(s.backfill_days))
+        ttk.Entry(inst, textvariable=self.v["backfill_days"], width=8).grid(row=2, column=1, sticky="w", **pad)
+        ttk.Label(inst, text="How far back the first run fetches. About 2 API calls per call recorded;\nthe account allows 5,000 calls a day, so a long history takes several runs.",
+                  foreground="#555").grid(row=2, column=2, sticky="w", **pad)
         self.restrict = tk.BooleanVar(value=s.restrict_data)
         ttk.Checkbutton(inst, text="Restrict the data folder to administrators (recommended: transcripts can contain sensitive details)",
-                        variable=self.restrict).grid(row=2, column=0, columnspan=3, sticky="w", **pad)
-        ttk.Label(inst, text="Also allow read access for").grid(row=3, column=0, sticky="w", **pad)
+                        variable=self.restrict).grid(row=3, column=0, columnspan=3, sticky="w", **pad)
+        ttk.Label(inst, text="Also allow read access for").grid(row=4, column=0, sticky="w", **pad)
         self.v["viewers"] = tk.StringVar(value=s.viewers)
-        ttk.Entry(inst, textvariable=self.v["viewers"], width=42).grid(row=3, column=1, sticky="w", **pad)
+        ttk.Entry(inst, textvariable=self.v["viewers"], width=42).grid(row=4, column=1, sticky="w", **pad)
         ttk.Label(inst, text="Optional. Windows users or groups, comma-separated, e.g. DOMAIN\\Managers",
-                  foreground="#555").grid(row=3, column=2, sticky="w", **pad)
+                  foreground="#555").grid(row=4, column=2, sticky="w", **pad)
         self.start_now = tk.BooleanVar(value=not self.installed)
-        ttk.Checkbutton(inst, text="Start the first sync straight away (runs in the background; the first run backfills 90 days and can take hours)",
-                        variable=self.start_now).grid(row=4, column=0, columnspan=3, sticky="w", **pad)
+        ttk.Checkbutton(inst, text="Start the first sync straight away (runs in the background and can take hours)",
+                        variable=self.start_now).grid(row=5, column=0, columnspan=3, sticky="w", **pad)
 
         self.log = tk.Text(frm, height=7, width=96, state="disabled", font=("Consolas", 9),
                            background="#f6f6f4", relief="flat")
@@ -162,6 +167,10 @@ class Setup(tk.Tk):
                 val = getattr(self.saved, k)
             setattr(s, k, val)
         s.region = s.region or "au"
+        try:
+            s.backfill_days = int(s.backfill_days)
+        except (TypeError, ValueError):
+            pass
         s.restrict_data = self.restrict.get()
         return s
 
@@ -170,6 +179,8 @@ class Setup(tk.Tk):
             return "Fill in: " + ", ".join(m.replace("_", " ") for m in s.missing())
         if not re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", s.run_time):
             return "Daily run time must be HH:MM, 24-hour (e.g. 19:00)."
+        if not isinstance(s.backfill_days, int) or not 1 <= s.backfill_days <= 3650:
+            return "First-run history must be a whole number of days (e.g. 90)."
         if not s.data_dir or not Path(s.data_dir).is_absolute():
             return "Data folder must be a full path, e.g. C:\\DubberTranscriptSync."
         return None

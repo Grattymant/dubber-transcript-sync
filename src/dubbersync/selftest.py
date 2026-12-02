@@ -72,6 +72,9 @@ def main():
         sync.configure(data, "acct", "au")
         check("sync paths follow data folder", sync.OUTPUT_DIR == data / "transcripts"
               and sync.STATE_FILE == data / "sync_state.json")
+        from .cli import configure_modules
+        configure_modules(config.Settings(account_id="acct", data_dir=str(data), backfill_days=7))
+        check("first-run history setting applied", sync.BACKFILL_CUTOFF_DAYS == 7)
         check("ids on disk", sync.ids_on_disk(sync.OUTPUT_DIR) == {"0", "1", "2"})
 
     print(f"\nDubber Transcript Sync {__version__}: "

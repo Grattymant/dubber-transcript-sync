@@ -52,6 +52,7 @@ class Settings:
     region: str = "au"
     data_dir: str = DEFAULT_DATA_DIR
     run_time: str = DEFAULT_RUN_TIME
+    backfill_days: int = 90
     restrict_data: bool = True
     viewers: str = ""
     source: str = field(default="none", compare=False)

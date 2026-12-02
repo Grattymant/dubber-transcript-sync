@@ -36,8 +36,8 @@ DubberTranscriptSync.exe install --answers answers.json --start-now
 ```
 
 `answers.json` holds `account_id`, `mashery_id`, `mashery_secret`, `auth_id`,
-`auth_token`, and optionally `region`, `data_dir`, `run_time`, `restrict_data`,
-`viewers`. Delete the file afterwards: it holds the credentials in plain text.
+`auth_token`, and optionally `region`, `data_dir`, `run_time`, `backfill_days`
+(first-run history, default 90), `restrict_data`, `viewers`. Delete the file afterwards: it holds the credentials in plain text.
 
 ## Commands
 

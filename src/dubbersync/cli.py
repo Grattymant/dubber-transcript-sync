@@ -82,6 +82,10 @@ def load_settings(require=True):
 def configure_modules(s):
     from . import sync, dashboard
     sync.configure(s.data_dir, s.account_id, s.region)
+    try:
+        sync.BACKFILL_CUTOFF_DAYS = max(1, int(s.backfill_days))
+    except (TypeError, ValueError):
+        pass
     dashboard.configure(s.data_dir)
 
 
