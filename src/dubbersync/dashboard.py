@@ -161,6 +161,38 @@ def classify(frm, to, call_type=None, channel=None):
     return "Other", ch
 
 
+# --- Internal calls recorded twice ------------------------------------------
+PAIR_WINDOW_SECONDS = 10
+
+
+def mark_duplicate_legs(calls):
+    """An internal call is recorded once for each staff member on it, with the
+    same From/To on both recordings. Appends to each call the index of the
+    recording it duplicates (-1 if it's the one counted), so totals count the
+    conversation once while the Staff tab still credits everyone on it.
+
+    Same From/To, both Internal, different staff, starting within 10 seconds
+    and similar length (within 3 seconds or 10%)."""
+    internal = DIRECTIONS.index("Internal")
+    open_by_key = {}
+    for i in sorted(range(len(calls)), key=lambda i: calls[i][1]):
+        c = calls[i]
+        c.append(-1)
+        if c[3] != internal:
+            continue
+        key = (c[5].strip().lower(), c[6].strip().lower())
+        clusters = open_by_key.setdefault(key, [])
+        clusters[:] = [cl for cl in clusters if c[1] - cl[1] <= PAIR_WINDOW_SECONDS]
+        for cl in clusters:
+            if abs(c[2] - cl[2]) <= max(3, 0.1 * max(c[2], cl[2])) and c[4] not in cl[3]:
+                c[-1] = cl[0]
+                cl[3].add(c[4])
+                break
+        else:
+            clusters.append([i, c[1], c[2], {c[4]}])
+    return sum(1 for c in calls if c[-1] >= 0)
+
+
 # --- Build ------------------------------------------------------------------
 def collect(matcher):
     files = sorted(TRANSCRIPTS_DIR.glob("[12][0-9][0-9][0-9]/[01][0-9]/*.json"))
@@ -224,6 +256,7 @@ def build():
             mask, matched,
         ])
         texts.append(text if (text_cutoff is None or lts >= text_cutoff) else "")
+    dup_legs = mark_duplicate_legs(calls)
 
     payload = {
         "built": datetime.now().strftime("%Y-%m-%d %H:%M"),
@@ -236,6 +269,7 @@ def build():
         "terms": terms,
         "calls": calls,
         "texts": texts,
+        "dupLegs": dup_legs,
     }
     raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     blob = base64.b64encode(gzip.compress(raw, 6)).decode("ascii")
@@ -244,7 +278,7 @@ def build():
     tmp = OUTPUT_FILE.with_suffix(".html.tmp")
     tmp.write_text(html, encoding="utf-8")
     os.replace(tmp, OUTPUT_FILE)
-    log(f"wrote {OUTPUT_FILE.name}: {len(calls)} calls, {len(html) / 1e6:.1f} MB, "
+    log(f"wrote {OUTPUT_FILE.name}: {len(calls) - dup_legs} calls ({len(calls)} recordings), {len(html) / 1e6:.1f} MB, "
         f"{time.time() - t0:.0f}s")
     return len(calls)
 
@@ -453,7 +487,7 @@ table.t .num { text-align: right; }
           <button class="btn" id="staffcsv">Export CSV</button>
         </div>
         <div class="tablewrap" id="stafftable"></div>
-        <div class="note">Talk time and averages come from Dubber's recorded duration. Internal calls appear once per leg, so a transfer between two staff counts for each of them.</div>
+        <div class="note">Talk time and averages come from Dubber's recorded duration. An internal call counts for every staff member on it, so staff totals add up to more than the overall call count.</div>
       </div>
     </section>
 
@@ -498,7 +532,9 @@ let D, C;            // payload, calls
 let low = null;      // lazily built lower-case transcripts
 const S = { from: 0, to: 0, dirs: new Set([0,1,2,3,4,5]), staff: -1, tag: "", q: "", tab: "overview",
             gran: "week", sort: { key: "time", dir: -1 }, staffSort: { key: "calls", dir: -1 }, page: 0, showVolTable: false };
-let F = [];          // filtered call indices
+let F = [];          // filtered calls, each conversation once (both recordings when filtered to one person)
+let FA = [];         // filtered recordings, every leg (Staff tab)
+let ALSO = {};       // recording index -> staff indexes of the other recordings of the same call
 
 const $ = (id) => document.getElementById(id);
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
@@ -535,8 +571,13 @@ const tagNames = (mask) => D.tags.filter((_, i) => mask & (1 << i));
 
 function init() {
   const newest = C.length ? C[0][1] : 0, oldest = C.length ? C[C.length - 1][1] : 0;
+  C.forEach((c, i) => { if (c[10] >= 0) {
+    (ALSO[c[10]] = ALSO[c[10]] || []).push(c[4]);
+    (ALSO[i] = ALSO[i] || []).push(C[c[10]][4]);
+  } });
+  const convs = C.length - (D.dupLegs || 0);
   $("meta").textContent = C.length
-    ? `${fmtN(C.length)} calls · ${dLabel(dayOf(oldest), true)} – ${dLabel(dayOf(newest), true)} · refreshed ${D.built}`
+    ? `${fmtN(convs)} calls · ${dLabel(dayOf(oldest), true)} – ${dLabel(dayOf(newest), true)} · refreshed ${D.built}`
     : `No calls yet · refreshed ${D.built}`;
 
   const chips = $("dirchips");
@@ -629,7 +670,8 @@ function filter() {
 }
 
 function update() {
-  F = filter();
+  FA = filter();
+  F = S.staff >= 0 ? FA : FA.filter((i) => !(C[i][10] >= 0));
   $("callcount").textContent = fmtN(F.length);
   render();
 }
@@ -694,7 +736,8 @@ function renderOverview() {
   for (const i of F) { const c = C[i]; talk += c[2]; if (c[3] === 0) inn++; else if (c[3] === 1) out++; if (c[8]) tagged++; if (c[7] !== null) { sSum += c[7]; sN++; } days.add(dayOf(c[1])); }
   const span = S.to - S.from + 1;
   $("kpis").innerHTML = [
-    ["Calls", fmtN(n), `${(n / span).toFixed(1)} per day across ${fmtN(span)} days`],
+    ["Calls", fmtN(n), `${(n / span).toFixed(1)} per day across ${fmtN(span)} days` +
+      (FA.length > F.length ? ` · internal calls counted once` : "")],
     ["Inbound / outbound", `${fmtN(inn)} / ${fmtN(out)}`, `${pct(inn, n)} inbound · ${pct(out, n)} outbound`],
     ["Talk time", fmtHours(talk), `average call ${n ? fmtDur(talk / n) : "–"}`],
     ["Tagged", pct(tagged, n), `${fmtN(tagged)} calls match at least one tag`],
@@ -848,7 +891,7 @@ function renderTags() {
 // ---------- staff ----------
 function staffRows() {
   const map = new Map();
-  for (const i of F) { const c = C[i]; if (c[4] < 0) continue;
+  for (const i of FA) { const c = C[i]; if (c[4] < 0) continue;
     let r = map.get(c[4]); if (!r) { r = { i: c[4], name: D.staff[c[4]], calls: 0, inb: 0, outb: 0, int: 0, other: 0, talk: 0, sSum: 0, sN: 0, tagged: 0 }; map.set(c[4], r); }
     r.calls++; r.talk += c[2]; if (c[3] === 0) r.inb++; else if (c[3] === 1) r.outb++; else if (c[3] === 2) r.int++; else r.other++;
     if (c[8]) r.tagged++; if (c[7] !== null) { r.sSum += c[7]; r.sN++; } }
@@ -906,6 +949,7 @@ function openDrawer(i) {
     ["Sentiment", c[7] === null ? "–" : c[7].toFixed(2)],
     ["Tags", tagNames(c[8]).map((t) => `<span class="tagpill">${esc(t)}</span>`).join("") || "–"],
     ["Matched", terms.length ? terms.map(([ti, p]) => `<span class="tagpill">${esc(p)}</span>`).join("") : "–"],
+    ...(ALSO[i] ? [["Also recorded for", ALSO[i].map((s) => s >= 0 ? esc(D.staff[s]) : "unknown").join(", ")]] : []),
     ["Recording", `<span class="muted">${esc(c[0])}</span>`],
   ].map(([k, v]) => `<div>${k}</div><div>${v}</div>`).join("");
   const text = D.texts[i];
@@ -938,11 +982,12 @@ function download(name, rows) {
 const fileRange = () => `${ymd(S.from)}_to_${ymd(S.to)}`;
 function exportCalls() {
   const withText = $("withtext").checked;
-  const head = ["Recording ID","Date","Time","Weekday","Direction","Staff","From","To","Duration (sec)","Duration","Tags","Matched phrases","Sentiment"];
+  const head = ["Recording ID","Date","Time","Weekday","Direction","Staff","Also recorded for","From","To","Duration (sec)","Duration","Tags","Matched phrases","Sentiment"];
   if (withText) head.push("Transcript");
   const rows = [head];
   for (const i of F) { const c = C[i]; const d = dayOf(c[1]);
-    const r = [c[0], ymd(d), timeStr(c[1]), WD[weekday(d)], D.directions[c[3]], c[4] >= 0 ? D.staff[c[4]] : "", c[5], c[6], c[2], fmtDur(c[2]),
+    const r = [c[0], ymd(d), timeStr(c[1]), WD[weekday(d)], D.directions[c[3]], c[4] >= 0 ? D.staff[c[4]] : "",
+      (ALSO[i] || []).map((s) => s >= 0 ? D.staff[s] : "").join("; "), c[5], c[6], c[2], fmtDur(c[2]),
       tagNames(c[8]).join("; "), c[9].map((t) => D.terms[t][1]).join("; "), c[7]];
     if (withText) { const t = D.texts[i]; r.push(t.length > 32000 ? t.slice(0, 32000) + " [truncated: Excel cell limit]" : t); }
     rows.push(r); }

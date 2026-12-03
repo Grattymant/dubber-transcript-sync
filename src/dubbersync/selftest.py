@@ -74,6 +74,20 @@ def main():
               C("+61740001111", "+61400000001", "outbound", "Jo Smith") == ("Outbound", "Jo Smith")
               and C("+61400000001", "+61740001111", "inbound", "Jo Smith") == ("Inbound", "Jo Smith")
               and C("+61400000001", "+61740001111", "inbound", None) == ("Inbound", "+61740001111"))
+        I = dashboard.DIRECTIONS.index("Internal"); O = dashboard.DIRECTIONS.index("Outbound")
+        def leg(t, dur, d, staff, f="2005", to="2001"):
+            return ["x", t, dur, d, staff, f, to, None, 0, []]
+        legs = [leg(1000, 41, I, 0), leg(1002, 41, I, 1),            # one call, both ends recorded
+                leg(5000, 103, I, 0, to="2006"), leg(5001, 104, I, 2, to="2006"),
+                leg(9000, 5, I, 0), leg(9030, 5, I, 1),               # 30 s apart: two calls
+                leg(12000, 7, I, 1, "2001", "2003"), leg(12001, 531, I, 3, "2001", "2003"),  # lengths differ
+                leg(15000, 60, O, 0, "2005", "+61400000001"), leg(15000, 60, O, 1, "2005", "+61400000001"),
+                leg(20000, 30, I, 0), leg(20001, 30, I, 0)]           # same person twice
+        n_dup = dashboard.mark_duplicate_legs(legs)
+        check("internal call recorded twice counted once",
+              n_dup == 2 and legs[1][10] == 0 and legs[3][10] == 2 and legs[0][10] == -1)
+        check("separate or different-length internal calls kept",
+              all(l[10] == -1 for l in legs[4:]))
         check("extension to extension is Internal", C("201", "305", "outbound", "Reception")[0] == "Internal")
         check("no call_type and both numbers stays Other", C("+61400000001", "+61740001111")[0] == "Other")
         sync.configure(data, "acct", "au")
