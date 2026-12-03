@@ -110,15 +110,17 @@ class TagMatcher:
 
 
 def load_rules():
-    for path in RULES_CANDIDATES:
-        if path.exists():
-            data = json.loads(path.read_text(encoding="utf-8"))
-            rules = data.get("rules") or data.get("corrected_rules") or data
-            rules = {k: v for k, v in rules.items() if isinstance(v, list)}
-            log(f"tag rules from {path.name}: {len(rules)} tags")
-            return rules, path.name
-    log("no tag_rules.json found — page will have no tags.")
-    return {}, None
+    """Returns (rules, file name, problem). A broken rules file never stops
+    the report: its tags are left out and the problem is logged and shown."""
+    from . import tagrules
+    rf = tagrules.load(TRANSCRIPTS_DIR.parent)
+    if not rf.path.exists():
+        log("no tag_rules.json found — page will have no tags.")
+        return {}, None, None
+    if rf.error:
+        log(f"WARNING: tag rules problem — {rf.error}")
+    log(f"tag rules from {rf.path.name}: {len(rf.rules)} tags")
+    return rf.rules, rf.path.name, rf.error
 
 
 # --- Call direction ---------------------------------------------------------
@@ -217,7 +219,7 @@ def collect(matcher):
 
 def build():
     t0 = time.time()
-    rules, rules_file = load_rules()
+    rules, rules_file, rules_error = load_rules()
     matcher = TagMatcher(rules)
     rows = collect(matcher)
 
@@ -261,6 +263,7 @@ def build():
     payload = {
         "built": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "rulesFile": rules_file,
+        "rulesError": rules_error,
         "textMonths": TRANSCRIPT_MONTHS,
         "textCutoff": text_cutoff,
         "directions": DIRECTIONS,
@@ -884,7 +887,7 @@ function renderTags() {
     (months.length ? `<tr><td class="muted">All calls</td><td class="num muted">${fmtN(n)}</td><td></td><td></td>${totals.map((v) => `<td class="num muted">${fmtN(v)}</td>`).join("")}</tr>` : "") +
     `</tbody></table>` : `<div class="empty">No calls in this range</div>`;
   $("tagtable").querySelectorAll("tr[data-tag]").forEach((tr) => tr.onclick = () => { $("tag").value = tr.dataset.tag; S.tag = tr.dataset.tag; S.page = 0; update(); setTab("calls"); });
-  $("tagnote").innerHTML = `Tags are worked out here, not taken from Dubber: the tag rules${D.rulesFile ? ` (<code>${esc(D.rulesFile)}</code>)` : ""} are applied to each transcript as an exact whole-phrase search, ignoring case, accents and punctuation. A call can carry several tags, so the column doesn't add up to the total. Click a tag to see its calls, with the phrases that matched. ` +
+  $("tagnote").innerHTML = (D.rulesError ? `<div style="color:#b42318;margin-bottom:6px"><b>Tag rules problem:</b> ${esc(D.rulesError)}. Fix it in the setup window's Tags tab.</div>` : "") + `Tags are worked out here, not taken from Dubber: the tag rules${D.rulesFile ? ` (<code>${esc(D.rulesFile)}</code>)` : ""} are applied to each transcript as an exact whole-phrase search, ignoring case, accents and punctuation. A call can carry several tags, so the column doesn't add up to the total. Click a tag to see its calls, with the phrases that matched. ` +
     (months.length ? "" : "Monthly columns appear when the range covers 12 months or fewer.");
 }
 

@@ -107,6 +107,22 @@ def main():
         check("update signed by another key refused", not updater.verify(blob, sig))
         check("version compare", updater.parse_version("v1.0.10") > updater.parse_version("1.0.9"))
         check("release key embedded", len(base64.b64decode(updater.PUBLIC_KEYS[0])) == 32)
+        from . import tagrules
+        tdir = tmp / "tags"; tdir.mkdir()
+        (tdir / "tag_rules.json").write_text('{"_about": "x", "rules": {"#A": ["one" "two"]}}')
+        rf = tagrules.load(tdir)
+        check("broken tag file reported, not raised", rf.error and "line 1" in rf.error and rf.rules == {})
+        dashboard.configure(tdir); (tdir / "transcripts").mkdir()
+        check("report still builds with a broken tag file", dashboard.build() == 0)
+        tagrules.save(rf, {"#A": ["one", "two"]})
+        check("broken file kept as .bak on save", (tdir / "tag_rules.json.bak").exists()
+              and tagrules.load(tdir).rules == {"#A": ["one", "two"]})
+        (tdir / "tag_rules.json").write_text('{"_about": "keep", "rules": {"#B": ["x"]}}')
+        rf = tagrules.load(tdir); tagrules.save(rf, {"#B": ["x", "y"]})
+        check("notes in the tag file kept on save",
+              json.loads((tdir / "tag_rules.json").read_text())["_about"] == "keep")
+        cleaned, probs = tagrules.clean({"Billing": [" invoice ", "Invoice", "", "!!"], "#billing": ["fee"]})
+        check("tag clean-up", cleaned == {"#Billing": ["invoice", "fee"]} and len(probs) == 2)
         from .cli import configure_modules
         configure_modules(config.Settings(account_id="acct", data_dir=str(data), backfill_days=7))
         check("first-run history setting applied", sync.BACKFILL_CUTOFF_DAYS == 7)

@@ -51,8 +51,13 @@ class Setup(tk.Tk):
                              "Enter the customer's Dubber details, test them, then click Install."),
                   foreground="#555").grid(row=1, column=0, columnspan=3, sticky="w", pady=(0, 8))
 
-        acct = ttk.LabelFrame(frm, text="Dubber account", padding=10)
-        acct.grid(row=2, column=0, columnspan=3, sticky="ew")
+        self.nb = ttk.Notebook(frm)
+        self.nb.grid(row=2, column=0, columnspan=3, sticky="nsew")
+        settings_tab = ttk.Frame(self.nb, padding=6)
+        self.nb.add(settings_tab, text="Settings")
+
+        acct = ttk.LabelFrame(settings_tab, text="Dubber account", padding=10)
+        acct.grid(row=0, column=0, columnspan=3, sticky="ew")
         self.v = {}
         rows = [
             ("account_id", "Account ID", False, None),
@@ -93,8 +98,8 @@ class Setup(tk.Tk):
         self.test_msg = ttk.Label(tb, text="", wraplength=420)
         self.test_msg.pack(side="left")
 
-        inst = ttk.LabelFrame(frm, text="Install", padding=10)
-        inst.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(10, 0))
+        inst = ttk.LabelFrame(settings_tab, text="Install", padding=10)
+        inst.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(10, 0))
         ttk.Label(inst, text="Data folder").grid(row=0, column=0, sticky="w", **pad)
         self.v["data_dir"] = tk.StringVar(value=s.data_dir)
         ttk.Entry(inst, textvariable=self.v["data_dir"], width=42).grid(row=0, column=1, sticky="w", **pad)
@@ -127,6 +132,11 @@ class Setup(tk.Tk):
         ttk.Checkbutton(inst, text="Start the first sync straight away (runs in the background and can take hours)",
                         variable=self.start_now).grid(row=5, column=0, columnspan=3, sticky="w", **pad)
 
+        from .gui_tags import TagsTab
+        self.tags_tab = TagsTab(self.nb, self.v["data_dir"])
+        self.nb.add(self.tags_tab, text="Tags")
+        self.protocol("WM_DELETE_WINDOW", self._close)
+
         self.log = tk.Text(frm, height=7, width=96, state="disabled", font=("Consolas", 9),
                            background="#f6f6f4", relief="flat")
         self.log.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(10, 0))
@@ -140,7 +150,7 @@ class Setup(tk.Tk):
             ttk.Button(bb, text="Open report", command=self._open_report).pack(side="left", padx=4)
         self.go_btn = ttk.Button(bb, text="Save" if self.installed else "Install", command=self._install)
         self.go_btn.pack(side="left", padx=4)
-        ttk.Button(bb, text="Close", command=self.destroy).pack(side="left", padx=4)
+        ttk.Button(bb, text="Close", command=self._close).pack(side="left", padx=4)
 
     # --- helpers -------------------------------------------------------------
     def _toggle_show(self):
@@ -232,6 +242,7 @@ class Setup(tk.Tk):
                 return
         self._busy(True)
         start_now = self.start_now.get()
+        pending_tags = self.tags_tab.collect()[0] if self.tags_tab.dirty else None
 
         def work():
             self._say("Testing connection…")
@@ -241,6 +252,11 @@ class Setup(tk.Tk):
                 self.after(0, lambda: (self._busy(False), messagebox.showerror(APP_NAME, msg)))
                 return
             try:
+                if pending_tags is not None:
+                    from . import tagrules
+                    tagrules.save(tagrules.load(s.data_dir), pending_tags)
+                    self.tags_tab.dirty = False
+                    self._say(f"Saved {len(pending_tags)} tag(s)")
                 exe = winsetup.install(s, start_now=start_now, start_tray=True, log=self._say)
             except Exception as e:
                 self._say(f"FAILED: {e}")
@@ -287,6 +303,14 @@ class Setup(tk.Tk):
                     threading.Thread(target=do, daemon=True).start()
             self.after(0, ask)
         threading.Thread(target=work, daemon=True).start()
+
+    def _close(self):
+        self.tags_tab._commit_text()
+        if self.tags_tab.dirty and not messagebox.askyesno(
+                APP_NAME, "You have unsaved tag changes. Close without saving them?"):
+            self.nb.select(self.tags_tab)
+            return
+        self.destroy()
 
     def _uninstall(self):
         if confirm_uninstall():
